@@ -50,18 +50,24 @@ export function priceChanges(s: State): { items: PriceChange[]; index: number | 
 export const itemsTotal = (items: Item[], discount = 0) => items.reduce((n, i) => n + i.total, 0) - discount;
 
 const WORDS: [RegExp, string][] = [
-  [/faiz|\bucret(i|leri)?\b|komisyon|bsmv|kkdf|\bvergi|kart aidat/, 'Vergi ve ücret'],
-  [/restoran|restaurant|lokanta|\bkafe|\bcafe|kahve|coffee|yemeksepeti|getir ?yemek|trendyol yemek|burger|pizza|doner|kebap|kebab|pastane|baklava|cig ?kofte/, 'Yeme içme'],
-  [/elektrik (fatura|dagitim|perakende)|\benerjisa|\bck (bogazici|akdeniz)|\bayedas|dogalgaz|dogal gaz|igdas|\biski\b|\baski\b|su (fatura|idare)|ve kanal|turkcell|vodafone|turk telekom|internet|superonline|turknet|\bfatura/, 'Faturalar'],
-  [/migros|\bbim\b|\ba ?101\b|\bsok (market|mark)|\bsok\b|carrefour|market\b|marketi|\bmarketler|\bgross|\bfile\b|kasap|kasab|manav|\bfirin|cagri magaza|hakmar|tarim kredi|balikci|ekmek/, 'Market'],
+  [/faizi?\b|\bbsmv\b|\bkkdf\b|kart aidat|kampanyasi ucreti|nakit avans ucreti|mesaj ucreti|gecikme|\bhesap isletim/, 'Faiz ve kart masrafı'],
+  [/sigorta|kasko|\baxa\b|allianz|\bdask\b/, 'Sigorta'],
+  [/\bebebek\b|baby\b|\bbebek|oyuncak|toyzz|\bjoker\b|cocuk/, 'Çocuk'],
+  [/yemek ?sepeti|getir ?yemek|(uber ?eats|trendyol|trendyolgo) yemek|restoran|restaurant|lokanta|kafe\b|\bcafe|kahve|coffee|burger|pizza|doner|kebap|kebab|pasta(ne|nesi|hane)?\b|baklava|kofte|komagene|\bborek|waffle|dondurma|kokorec|\bpide\b|lahmacun|corba|starbucks|\bbufe\b|misirci|\bet lokan/, 'Yeme içme'],
+  [/elektrik (fatura|dagitim|perakende)|\benerjisa|\bck (bogazici|akdeniz)|\bayedas|dogalgaz|dogal gaz|igdas|\biski\b|\baski\b|\bbuski\b|su (fatura|idare)|ve kanal|turkcell|vodafone|turksat|turk telekom|internet|superonline|turknet|\bfatura/, 'Faturalar'],
+  [/^trendyol\b|hepsiburada|\bn11\b|dolap com|amazon(?! ?prime)|temu\b|aliexpress|cicek ?sepeti|\btyg\b/, 'İnternet alışverişi'],
+  [/\bopet|\bshell\b|petrol|petro\b|\bpet \d|akaryakit|\baytemiz|\blukoil|\bbp\b|\boht\b|enerji (akar|petro)|total ?energies|total istasyon|istanbulkart|\btaksi\b|\buber\b(?! eats)|\bbitaksi|otopark?\b|otopar\b|ispark\b|\bhgs\b|\bogs\b|\bmetro (istanbul|turizm)|\bthy\b|turk hava yol|pegasus|\bobilet|\btcdd|burulas|havaist|\bido\b|deniz otobus|\boto (yedek|lastik|yikama|servis)|\w+yedek\b|nakliye/, 'Ulaşım'],
+  [/migros|\bbim\b|\ba ?101\b|\bsok\b|^sok|carrefour|market\b|marketi|\bmarketler|\bgross|\bfile\b|kasap|kasab|manav|\bfirin|cagri (magaza|gida)|hakmar|\btarim (kredi|k)\b|balikci|ekmek|\bgida\b|unlu mam|\bmopas\b|\bgetir\b|sumatik|yumurta|sarkuteri|kuruyemis|ozdilek/, 'Market'],
   [/\bkira(si)?\b|\baidat/, 'Kira ve aidat'],
-  [/\bopet|\bshell\b|petrol|akaryakit|\bbp\b|total ?energies|total istasyon|istanbulkart|\btaksi\b|\buber\b|\bbitaksi|otopark|\bhgs\b|\bogs\b|\bmetro (istanbul|turizm)|\bthy\b|turk hava yol|pegasus|\bobilet|\btcdd/, 'Ulaşım'],
-  [/eczane|eczanesi|hastane|medikal|dis klin|\boptik\b|saglik/, 'Sağlık'],
-  [/lc waikiki|\blcw|defacto|\bkoton\b|giyim|ayakkabi|\bflo\b|mavi (jeans|giyim)|decathlon/, 'Giyim'],
-  [/\bikea|koctas|bauhaus|teknosa|mediamarkt|media markt|vatan bilg|mobilya/, 'Ev ve eşya'],
-  [/netflix|spotify|youtube|icloud|apple com|google|abonelik|disney|openai|chatgpt|anthropic|amazon prime/, 'Abonelik'],
-  [/kitap|kirtasiye|\bokul|\bkurs|udemy/, 'Eğitim'],
-  [/\bbagis|\bvakfi?\b|dernegi|kizilay/, 'Bağış'],
+  [/eczane|eczanesi|\becz\b|hastane|medikal|medipol|memorial|acibadem|dis klin|\boptik\b|saglik/, 'Sağlık'],
+  [/lc waikiki|\blcw|defacto|\bkoton\b|giyim|ayakkabi|\bflo\b|mavi (jeans|giyim)|decathlon|butik|lescon|\bzara\b|\bh m\b|homewear|\bspor\b/, 'Giyim'],
+  [/\bikea|koctas|bauhaus|teknosa|mediamarkt|media markt|vatan bilg|mobilya|madame coco|yatas|dekor|yapi m|elektroni/, 'Ev ve eşya'],
+  [/netflix|spotify|youtube|icloud|apple com|google|abonelik|disney|openai|chatgpt|anthropic|claude|amazon ?prime|zoom com|^tv$|duolingo|strava|real debrid/, 'Abonelik'],
+  [/gameplus|\bgame\b|steam|playstation|sinema|biletix|passo|\bmuze/, 'Eğlence'],
+  [/kitap|kirtasiye|\bokul|\bkurs\b|udemy|yayin|\barastirma/, 'Eğitim'],
+  [/\bbagis|\bvakfi?\b|dernegi|kizilay|\borg tr\b/, 'Bağış'],
+  [/\bucret(i|leri)?\b|komisyon|\bvergi|harclar|noter/, 'Vergi ve ücret'],
+  [/polis ?evi|ogretmen ?evi|\botel\b|\bhotel\b|pansiyon/, 'Tatil ve konaklama'],
 ];
 /** Önce kullanıcının düzelttiği satıcılar, sonra bilinen kelimeler. */
 export function guessCategory(s: State, title: string): string {

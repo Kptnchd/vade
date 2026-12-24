@@ -9,10 +9,10 @@ import { Bars, Card, DateField, Empty, Field, Legend, Modal, Money, Row, Select,
 import { Tips } from './Extras.tsx';
 
 export function OverviewHero({ s, today }: { s: State; today: string }) {
-  const f = L.forecast(s, today), day = dailyAllowance(s, today), usual = usualRemaining(s, today), bank = s.accounts.some((a) => a.type === 'bank');
+  const f = L.forecast(s, today), day = dailyAllowance(s, today), usual = usualRemaining(s, today), next = L.projection(s, today, 1)[0], soon = f.nextMonth || next.single + next.installment, bank = s.accounts.some((a) => a.type === 'bank');
   if (!bank) return <div className="hero wrap"><div><h1>Ay sonunda elinde kalacak</h1><div className="big sm">Banka hesabını ekle</div><p>Kalan parayı hesaplayabilmem için bakiyeni bilmem gerekiyor.</p></div>{f.due > 0 && <div className="stat">Kalan ödemeler<b>{tl0(-f.due)}</b></div>}</div>;
   return <div className="hero wrap"><div><h1>Ay sonunda elinde kalacak</h1><div className="big">{tl0(f.left)}</div>
-    {(usual > 0 || f.nextMonth > 0) && <p>{usual > 0 && `Alıştığın hesap harcamalarıyla yaklaşık ${tl0(f.left - usual)}. `}{f.nextMonth > 0 && `Gelecek ay başında ${tl0(f.nextMonth)} ekstre ödemen var.`}</p>}</div>
+    {(usual > 0 || soon > 0) && <p>{usual > 0 && `Alıştığın hesap harcamalarıyla yaklaşık ${tl0(f.left - usual)}. `}{soon > 0 && (f.nextMonth ? `Gelecek ay başında ${tl0(soon)} ekstre ödemen var.` : `Gelecek aya şimdiden ${tl0(soon)} kart borcu birikti.`)}</p>}</div>
     <div className="stat">Bugün hesaplarında<b>{tl0(f.balance)}</b></div><div className="stat">Beklenen gelir<b>{f.income ? `+${tl0(f.income)}` : '0 ₺'}</b></div><div className="stat">Kalan ödemeler<b>{f.due ? tl0(-f.due) : '0 ₺'}</b></div>
     {day && <div className="stat">Hesabından günlük pay<b>{tl0(day.perDay)}</b></div>}</div>;
 }
@@ -35,7 +35,7 @@ export function Overview({ s, today, go, edit }: { s: State; today: string; go: 
   return <><Tips s={s} today={today} go={go} /><div className="cols"><div className="col">
     <Card title="Sıradaki ödemeler">{list.length ? list.map((d) => <div key={d.key} className={`due${d.done ? ' done' : ''}`}>
       <span className="d">{dayOf(d.date)}<small>{monthShort(monthOf(d.date))}</small></span>
-      <span className="n">{d.name}<small className={!d.done && diffDays(today, d.date) <= 2 ? 'late' : ''}>{when(d)}{!d.cash && !d.done ? ', karttan' : ''}{d.estimated ? ', ekstre henüz kesilmedi' : ''}{d.partial ? `, ${tl(d.partial)} ödendi` : ''}{d.later && !d.done ? ', gelecek ayın bütçesinden' : ''}</small></span><b>{tl(d.amount)}</b>
+      <span className="n">{d.name}<small className={!d.done && diffDays(today, d.date) <= 2 ? 'late' : ''}>{when(d)}{!d.cash && !d.done ? ', karttan' : ''}{d.estimated ? ', ekstre henüz kesilmedi' : ''}{d.partial ? `, ${tl(d.partial)} ödendi` : ''}{d.min ? `, asgarisi için ${tl(d.min)} gerekiyor` : ''}{d.rolled ? `, asgarisi ödendi; ${tl(d.rolled)} faizle yeni ekstreye geçti` : ''}{d.later && !d.done ? ', gelecek ayın bütçesinden' : ''}</small></span><b>{tl(d.amount)}</b>
       {d.done ? (d.undoTx ? <button className="btn" aria-label={`${d.name}, geri al`} onClick={() => update((x) => ({ ...x, txs: x.txs.filter((t) => t.id !== d.undoTx) }), `${d.name} geri alındı`)}>Geri al</button> : <span />)
         : d.estimated ? <span /> : <button className="btn" aria-label={`${d.name}, ödedim`} onClick={() => setPay(d)}>Ödedim</button>}
     </div>) : <Empty>Bekleyen ödeme yok. Kira ve fatura gibi ödemeleri Hesaplar sayfasından ekleyebilirsin.</Empty>}</Card>
@@ -45,7 +45,7 @@ export function Overview({ s, today, go, edit }: { s: State; today: string; go: 
     </Card>}
     <Card title="Önümüzdeki 6 ay" sub="Şimdiden belli olan ödemeler, bin ₺"><Bars label="Önümüzdeki 6 ay, bin ₺" items={pr.map((m) => ({ name: monthShort(m.month), total: bin(m.single + m.installment + m.fixed), segs: [{ v: m.single, c: 'var(--teal)' }, { v: m.installment, c: 'var(--orange)' }, { v: m.fixed, c: 'var(--dark)' }] }))} /><Legend items={[['var(--teal)', 'Tek çekim'], ['var(--orange)', 'Taksit'], ['var(--dark)', 'Sabit ödeme']]} /></Card>
   </div><div className="col">
-    <Card title="Kartlar" action={<button className="ghost" onClick={() => go('hesaplar')}>Düzenle</button>}>{cards.length + pre.length ? <>{cards.map((a) => { const st = L.statements(s, a, today), open = L.openPeriod(s, a, today); return <div className="acc" key={a.id}><div><h3>{a.name}</h3><small className="muted">Kesim {dateLabel(open.cut)}</small></div><div className="two"><span>Kesilen ekstre<b>{tl(st.filter((x) => x.closed).reduce((n, x) => n + x.remaining, 0))}</b></span><span>Yeni dönem<b>{tl(open.amount)}</b></span></div></div>; })}
+    <Card title="Kartlar" action={<button className="ghost" onClick={() => go('hesaplar')}>Düzenle</button>}>{cards.length + pre.length ? <>{cards.map((a) => { const st = L.statements(s, a, today), open = L.openPeriod(s, a, today); return <div className="acc" key={a.id}><div><h3>{a.name}</h3><small className="muted">Kesim {dateLabel(open.cut)}</small></div><div className="two"><span>Kesilen ekstre<b>{tl(st.filter((x) => x.closed).reduce((n, x) => n + x.remaining, 0))}</b></span><span>Yeni dönem<b>{tl(open.amount)}</b>{open.carried ? `${tl(open.carried)} önceki borçtan` : ''}</span></div></div>; })}
       {pre.map((a) => <div className="acc" key={a.id}><div><h3>{a.name}</h3></div><div className="two"><span>Kalan bakiye<b>{tl(L.balance(s, a, today))}</b></span></div></div>)}</> : <Empty>Henüz kart yok.</Empty>}</Card>
     {ends.length > 0 && <Card title="Süren taksitler">{ends.map((e) => <Row key={e.id} title={e.title} sub={`${e.left} ödeme kaldı, son ödeme ${monthName(monthOf(e.lastDue))}`} value={tl(e.monthly)} onClick={() => edit(e.id)} />)}</Card>}
     {docs.length > 0 && <Card title="Belgelerin" sub={docs.every((d) => d.done) ? 'Hepsi güncel' : 'Eksikler tamamlanınca hesaplar tam olur'}>{docs.map((d) => <div className="doc" key={d.name}><i className={d.done ? 'ok' : ''} aria-hidden="true">{d.done ? '✓' : ''}</i><span>{d.name}<small>{d.detail}</small></span></div>)}</Card>}

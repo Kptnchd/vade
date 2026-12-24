@@ -31,21 +31,30 @@ export function planImport(s: State, a: Account, parsed: ParsedStatement): PlanR
   const period = parsed.cutDate ? cutFor(a, parsed.cutDate) : parsed.rows.length ? cutFor(a, parsed.rows.reduce((m, r) => (r.date > m ? r.date : m), '')) : '';
   const free = (f: (x: Tx) => boolean) => s.txs.find((x) => !used.has(x.id) && f(x));
   const near = (d: string, l: Tx[]) => [...l].sort((x, y) => gap(x.date, d) - gap(y.date, d))[0];
+  const cut = a.type === 'credit' && parsed.exact ? parsed.cutDate : undefined, seen = new Map(s.txs.flatMap((t) => (t.refs ?? []).map((r): [string, Tx] => [r, t])));
+  // Belgede izi olan kayıt başka bir belge satırıdır; aynı hesabın yeni satırı onunla eşleşmez.
+  const taken = (x: Tx) => !!row0?.ref && !!x.refs?.length; let row0: Row | undefined;
   return parsed.rows.map((row): PlanRow => {
-    const base = { id: uid(), date: row.date, title: row.title, source: 'statement' as const };
-    const take = (x: Tx, tx: Tx, note: string, set?: Partial<Tx>): PlanRow => { used.add(x.id); return { tx, row, include: false, note, patch: set && Object.keys(set).length ? { id: x.id, set } : undefined }; };
+    row0 = row;
+    const base = { id: uid(), date: row.date, title: row.title, source: 'statement' as const, ...(row.ref ? { refs: [row.ref] } : {}), ...(row.card ? { card: row.card } : {}), ...(row.order ? { order: row.order } : {}), ...(cut ? { cut } : {}) };
+    const take = (x: Tx, tx: Tx, note: string, more?: Partial<Tx>): PlanRow => { used.add(x.id); const set: Partial<Tx> = { ...(row.ref && !x.refs?.includes(row.ref) ? { refs: [...(x.refs ?? []), row.ref], ...(row.card && !x.card ? { card: row.card } : {}), ...(cut && !row.installment ? { cut } : {}) } : {}), ...more }; return { tx, row, include: false, note, patch: Object.keys(set).length ? { id: x.id, set } : undefined }; };
+    const again = row.ref ? seen.get(row.ref) : undefined;
+    if (again) return { tx: { ...base, kind: again.kind, accountId: again.accountId, toAccountId: again.toAccountId, amount: row.amount, category: again.category }, row, include: false, note: `Zaten kayıtlı: ${again.title}, ${dateLabel(again.date)}` };
     const known = (x: Tx) => `Zaten kayıtlı: ${x.title}, ${dateLabel(x.date)}`;
 
     /* Kart ödemesi */
     const cardWords = a.type === 'bank' && row.kind === 'expense' && (/kart/.test(norm(row.title)) || /\bkk\b/.test(norm(row.title))) && /odeme|borc|tahsil/.test(norm(row.title)) && !/ile alisveris|banka karti/.test(norm(row.title));
-    if (row.kind === 'payment' || cardWords) {
-      const main = s.settings.mainAccountId ?? '';
-      let to = row.kind === 'payment' ? a.id : pickAccount(row.title, cards) ?? (cards.length === 1 ? cards[0].id : '');
-      const all = s.txs.filter((x) => !used.has(x.id) && x.kind === 'transfer' && x.amount === row.amount && (to ? x.toAccountId === to : cards.some((c) => c.id === x.toAccountId)) && gap(x.date, row.date) <= (x.statement ? 15 : 5));
+    const ownCard = a.type === 'bank' && row.kind === 'expense' && row.own ? cards.filter((c) => c.bank && norm(row.own!).startsWith(norm(c.bank))) : [];
+    // Kendi hesabına giden para harcama değildir; karşı hesap sonradan eklenince bağlanır.
+    if (row.kind === 'payment' || cardWords || (a.type === 'bank' && row.kind === 'expense' && row.own)) {
+      const main = s.settings.mainAccountId ?? '', fromCard = a.type === 'credit';
+      let to = fromCard ? a.id : ownCard.length === 1 ? ownCard[0].id : row.own ? '' : row.toCard ? cards.find((c) => c.no?.includes(row.toCard!))?.id ?? '' : pickAccount(row.title, cards) ?? (cards.length === 1 ? cards[0].id : '');
+      const all = s.txs.filter((x) => !used.has(x.id) && x.kind === 'transfer' && !(row.ref && x.refs?.length && (fromCard ? x.cut : !x.cut || x.refs.length > 1)) && x.amount === row.amount && (to ? x.toAccountId === to : cards.some((c) => c.id === x.toAccountId)) && gap(x.date, row.date) <= (x.statement ? 15 : 5));
       const hit = near(row.date, all);
-      if (!to && !hit) { const fit = cards.filter((c) => statements(s, c, row.date).some((st) => st.closed && (st.remaining === row.amount || st.amount === row.amount))); if (fit.length === 1) to = fit[0].id; }
-      const tx: Tx = { ...base, kind: 'transfer', accountId: row.kind === 'payment' ? main : a.id, toAccountId: to || hit?.toAccountId || '', amount: row.amount };
-      if (hit) return take(hit, tx, known(hit), hit.statement && hit.date !== row.date ? { date: row.date } : undefined);
+      if (!to && !hit && !row.own && !row.toCard) { const fit = cards.filter((c) => statements(s, c, row.date).some((st) => st.closed && (st.remaining === row.amount || st.amount === row.amount))); if (fit.length === 1) to = fit[0].id; }
+      const tx: Tx = { ...base, ...(row.ref && (to || hit?.toAccountId) ? { title: 'Kart ödemesi' } : {}), kind: 'transfer', accountId: fromCard ? main : a.id, toAccountId: to || hit?.toAccountId || '', amount: row.amount };
+      if (hit) return take(hit, tx, known(hit), { ...(hit.statement && hit.date !== row.date ? { date: row.date } : {}), ...(!fromCard && hit.accountId !== a.id ? { accountId: a.id } : {}) });
+      if (row.ref && (!tx.accountId || !to)) return { tx: { ...tx, ...(to ? {} : { toward: row.toCard || norm(row.own ?? '') }) }, row, include: true, note: to ? undefined : row.toCard || /^\S*qnb|ziraat|garanti|akbank|is bank|yapi|vakif|halk/.test(norm(row.own ?? '')) ? 'Karşı hesap henüz yok. Ekstresini yükleyince kendiliğinden bağlanır' : undefined };
       if (!tx.accountId) return { tx, row, include: false, note: 'Önce banka hesabı ekle' };
       if (!to) return { tx, row, include: false, note: 'Hangi kartın ödemesi? Seçip işaretle' };
       return { tx, row, include: true, note: row.date === a.startDate ? 'Açılış günü: girdiğin tutara dahilse işareti kaldır' : undefined };
@@ -56,14 +65,28 @@ export function planImport(s: State, a: Account, parsed: ParsedStatement): PlanR
       const tx: Tx = { ...base, kind: 'income', accountId: a.id, amount: row.amount };
       const pay = near(row.date, s.txs.filter((x) => !used.has(x.id) && x.payslip && x.accountId === a.id && gap(x.date, row.date) <= 8 && (x.amount === row.amount || (!s.payslips.some((p) => p.period === x.payslip) && x.amount >= row.amount * 0.6 && x.amount <= row.amount * 1.4))));
       if (pay) return take(pay, tx, known(pay), pay.amount !== row.amount ? { amount: row.amount, date: row.date } : undefined);
-      const x = near(row.date, s.txs.filter((y) => !used.has(y.id) && y.amount === row.amount && ((y.kind === 'income' && y.accountId === a.id) || (y.kind === 'transfer' && y.toAccountId === a.id)) && (y.source === 'statement' ? y.date === row.date : gap(y.date, row.date) <= 3)));
-      return x ? take(x, tx, known(x)) : { tx, row, include: true, note: row.sure ? undefined : 'Tutarı ve türü kontrol et' };
+      const x = near(row.date, s.txs.filter((y) => !used.has(y.id) && !taken(y) && y.amount === row.amount && ((y.kind === 'income' && y.accountId === a.id) || (y.kind === 'transfer' && y.toAccountId === a.id)) && (y.source === 'statement' ? y.date === row.date : gap(y.date, row.date) <= 3)));
+      return x ? take(x, tx, known(x)) : { tx, row, include: true, note: row.own ? 'Kendi hesabından gelmiş. Maaşınsa bordronu yükle, kendiliğinden bağlanır' : row.sure ? undefined : 'Tutarı ve türü kontrol et' };
     }
 
     /* Harcama ve iade */
-    const tx: Tx = { ...base, kind: row.kind, accountId: a.id, amount: row.amount, category: guessCategory(s, row.title), context: 'Kişisel' };
+    const tx: Tx = { ...base, kind: row.kind, accountId: a.id, amount: row.amount, category: Object.hasOwn(s.rules, norm(row.title)) ? s.rules[norm(row.title)] : row.hint ?? guessCategory(s, row.title), context: 'Kişisel' };
+    // İptalin mağazası yazmaz: aynı tutardaki son alışverişten bulunur.
+    if (row.kind === 'refund' && /^İptal edilen/.test(row.title)) { const same = (l: { date: string; amount: number; title: string }[]) => l.filter((x) => x.amount === row.amount && x.date <= row.date && gap(x.date, row.date) <= 15).sort((x, y) => y.date.localeCompare(x.date))[0]; const o = same(parsed.rows.filter((x) => x.kind === 'expense')) ?? same(s.txs.filter((x) => x.kind === 'expense' && x.accountId === a.id)); if (o) Object.assign(tx, { title: `${o.title} (iptal)`, category: guessCategory(s, o.title) }); }
     if (row.installment) {
       const { no, total } = row.installment, first = shiftCut(a, period, 1 - no);
+      delete tx.cut;
+      if (cut) {
+        const part = { no, cut, amount: row.amount }, whole = (parts: { no: number; amount: number }[]) => row.whole ?? parts.reduce((n, p) => n + p.amount, 0) + (total - parts.length) * [...parts].sort((x, y) => x.no - y.no).at(-1)!.amount;
+        Object.assign(tx, { amount: whole([part]), installments: total, firstCut: first, parts: [part], date: row.date > first ? first : row.date });
+        // Aynı alışverişin önceki ya da sonraki taksidi: sipariş kodu, yoksa mağaza, tutar ve taksit sırası
+        const chain = s.txs.filter((x) => x.kind === 'expense' && x.accountId === a.id && x.installments === total && x.parts?.length && !used.has(x.id) && !x.parts.some((p) => p.no === no) && Math.abs(x.parts[0].amount - row.amount) <= (row.order && row.order === x.order ? Math.max(total, row.amount * 0.01) : total) && (row.order && x.order ? row.order === x.order : norm(x.title) === norm(row.title)) && x.parts.every((p) => Math.abs((Number(cut.slice(0, 4)) - Number(p.cut.slice(0, 4))) * 12 + Number(cut.slice(5, 7)) - Number(p.cut.slice(5, 7)) - (no - p.no)) <= 1 && (p.no < no ? p.cut < cut : p.cut > cut)));
+        const x = chain.sort((p, q) => Number(q.card === row.card) - Number(p.card === row.card) || gap(p.date, row.date) - gap(q.date, row.date))[0];
+        if (x) { const parts = [...x.parts!, part].sort((p, q) => p.no - q.no); return take(x, tx, `${no}. taksit, ${x.title} kaydına işlenecek`, { parts, amount: whole(parts), ...(no < x.parts![0].no ? { firstCut: first, date: tx.date < x.date ? tx.date : x.date } : {}) }); }
+        const mineToo = free((y) => y.kind === 'expense' && !y.refs?.length && ((y.installments === total && y.accountId === a.id && Math.abs(Math.trunc(y.amount / total) - row.amount) <= total) || ((y.installments ?? 1) === 1 && Math.abs(y.amount - tx.amount) <= total && (y.accountId === a.id || !!y.items || alike(y.title, row.title)))) && (gap(y.date, row.date) <= 5 || (alike(y.title, row.title) && months(y.firstCut ?? cutFor(a, y.date), first) <= 1)));
+        if (mineToo) return take(mineToo, tx, `${mineToo.title} kaydına işlenecek`, { installments: total, firstCut: first, parts: [part], accountId: a.id });
+        return { tx, row, include: true, note: no > 1 && !row.whole ? `${no}. taksitten başlıyor, önceki taksitleri yüklü değil` : undefined };
+      }
       Object.assign(tx, { amount: row.amount * total, installments: total, firstCut: first, date: row.date > first ? first : row.date });
       const same = (x: Tx) => Math.abs(Math.trunc(x.amount / total) - row.amount) <= total;
       const plan = free((x) => x.kind === 'expense' && x.accountId === a.id && x.installments === total && same(x) && ((norm(x.title) === norm(row.title) || (x.source !== 'statement' && alike(x.title, row.title))) ? gap(x.date, row.date) <= 3 || months(x.firstCut ?? cutFor(a, x.date), first) === 0 : gap(x.date, row.date) <= 3 && x.source !== 'statement'));
@@ -72,8 +95,8 @@ export function planImport(s: State, a: Account, parsed: ParsedStatement): PlanR
       if (whole) return take(whole, tx, `${whole.title} kaydı ${total} taksitli olarak güncellenecek`, { installments: total, firstCut: first, accountId: a.id });
       return { tx, row, include: true, note: row.sure ? (no > 1 ? `Bu taksit ve kalan ${total - no} taksit izlenecek` : undefined) : 'Tutarı ve türü kontrol et' };
     }
-    const mine = s.txs.filter((x) => !used.has(x.id) && x.kind === tx.kind && x.amount === tx.amount && (x.installments ?? 1) === 1);
-    const hit = near(row.date, mine.filter((x) => x.accountId === a.id && (x.fixed ? gap(x.date, row.date) <= 15 : x.source === 'statement' ? x.date === row.date && norm(x.title) === norm(row.title) : gap(x.date, row.date) <= 3)));
+    const mine = s.txs.filter((x) => !used.has(x.id) && !taken(x) && x.kind === tx.kind && x.amount === tx.amount && (x.installments ?? 1) === 1);
+    const hit = near(row.date, mine.filter((x) => x.accountId === a.id && (x.fixed ? gap(x.date, row.date) <= 15 : x.source === 'statement' ? x.date === row.date && (!!row.ref || norm(x.title) === norm(row.title)) : gap(x.date, row.date) <= 3)));
     if (hit) return take(hit, tx, known(hit), hit.fixed && hit.date !== row.date ? { date: row.date } : undefined);
     const other = near(row.date, mine.filter((x) => x.accountId !== a.id && x.source === 'manual' && gap(x.date, row.date) <= 3));
     if (other && (other.items || alike(other.title, row.title))) return take(other, tx, `${other.title} kaydı ${nameOf(other.accountId)} yerine bu hesaba taşınacak`, { accountId: a.id });
@@ -91,6 +114,15 @@ export function planImport(s: State, a: Account, parsed: ParsedStatement): PlanR
     return { tx, row, include: true, note };
   });
 }
+/** Karşı hesabı bilinmeyen ödemeleri, hesap sonradan açılınca yerine bağlar. */
+export function connect(s: State): State {
+  const main = s.settings.mainAccountId, cards = s.accounts.filter((a) => a.type === 'credit');
+  return { ...s, txs: s.txs.map((t) => {
+    if (t.kind !== 'transfer' || (t.accountId && t.toAccountId)) return t;
+    const w = t.toward, fit = !t.toAccountId && w ? cards.filter((c) => c.no?.includes(w) || (c.bank && w.startsWith(norm(c.bank)))) : [];
+    return fit.length === 1 ? { ...t, toAccountId: fit[0].id, toward: undefined, title: 'Kart ödemesi' } : !t.accountId && main ? { ...t, accountId: main } : t;
+  }) };
+}
 export const applyPlan = (s: State, rows: PlanRow[]): State => {
   const patch = new Map(rows.filter((r) => !r.include && r.patch).map((r) => [r.patch!.id, r.patch!.set]));
   return { ...s, txs: [...s.txs.map((t) => (patch.has(t.id) ? { ...t, ...patch.get(t.id) } : t)), ...rows.filter((r) => r.include).map((r) => r.tx)] };
@@ -103,7 +135,7 @@ export function toRecord(p: Payslip): PayslipRecord {
 /** Bordroyu kaldırır. Ekstreden gelen banka satırı silinmez, yalnızca bağı çözülür. */
 export const dropPayslip = (s: State, period: string): State => ({ ...s, payslips: s.payslips.filter((x) => x.period !== period), txs: s.txs.flatMap((t) => (t.payslip !== period ? [t] : t.source === 'payslip' ? [] : [{ ...t, payslip: undefined }])) });
 /** Hesap eklenince ya da seçim değişince bordro kayıtları doğru hesaba yerleşir. */
-export const relink = (s: State): State => s.payslips.reduce(applyPayslip, s);
+export const relink = (s: State): State => s.payslips.reduce(applyPayslip, connect(s));
 /** Aynı dönemin bordrosu yeniden yüklenirse eskisinin yerine geçer. */
 export function applyPayslip(s0: State, p: PayslipRecord): State {
   const pre = s0.accounts.filter((a) => a.type === 'prepaid');
@@ -113,7 +145,7 @@ export function applyPayslip(s0: State, p: PayslipRecord): State {
   const add = (accountId: string | undefined, amount: number, title: string) => {
     if (!accountId || !amount || !s.accounts.some((a) => a.id === accountId)) return;
     const have = txs.findIndex((t) => t.kind === 'income' && !t.payslip && t.accountId === accountId && t.amount === amount && gap(t.date, p.calcDate) <= 8);
-    if (have >= 0) { txs[have] = { ...txs[have], payslip: p.period }; return; } // ekstreden gelen maaş bordroya bağlanır
+    if (have >= 0) { txs[have] = { ...txs[have], payslip: p.period, ...(/^Kendi hesab/.test(txs[have].title) ? { title } : {}) }; return; } // ekstreden gelen maaş bordroya bağlanır
     txs.push({ id: uid(), date: p.calcDate, kind: 'income', accountId, amount, title, payslip: p.period, source: 'payslip' });
   };
   add(s.settings.mainAccountId, p.netPaid, 'Maaş');

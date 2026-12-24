@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Account, Fixed, State } from '../domain/types.ts';
 import { CATEGORIES, CONTEXTS, emptyState } from '../domain/types.ts';
 import * as L from '../domain/ledger.ts';
-import { dateLabel, monthOf, addMonths, todayIso } from '../domain/dates.ts';
+import { dateLabel, monthLabel, monthOf, addMonths, todayIso } from '../domain/dates.ts';
 import { relink, removeAccount, uid } from '../domain/importer.ts';
 import { saveFile } from '../files.ts';
 import { mergeStates, salvage } from '../domain/validate.ts';
@@ -26,12 +26,13 @@ export function AccountForm({ s, a, today, onClose }: { s: State; a?: Account; t
     if (e.currentTarget.querySelector('[aria-invalid=true]')) return setErr('Okunamayan tutarı düzelt.');
     if (!credit && bal === null) return setErr('Bakiyeni yaz. Sıfırsa 0 yaz.');
     // Düzenlemede bugünkü bakiye yazılır; fark açılışa yansıtılır, geçmiş bozulmaz.
-    const acc = { ...v, name: v.name.trim(), opening: credit ? 0 : a ? a.opening + (bal! - cur) : bal!, openingStatement: credit ? st ?? 0 : undefined, openingPeriod: credit ? pe ?? 0 : undefined };
+    const fact = a && L.lastFact(a), facts = fact && !credit && bal !== cur ? a.facts!.map((f) => (f === fact ? { ...f, total: f.total + (bal! - cur) } : f)) : v.facts;
+    const acc = { ...v, facts, name: v.name.trim(), opening: credit ? 0 : a ? a.opening + (fact ? 0 : bal! - cur) : bal!, openingStatement: credit ? st ?? 0 : undefined, openingPeriod: credit ? pe ?? 0 : undefined };
     update((x) => { const settings = { ...x.settings }; if (!settings.mainAccountId && acc.type === 'bank') settings.mainAccountId = acc.id; const y = { ...x, settings, accounts: a ? x.accounts.map((z) => (z.id === a.id ? acc : z)) : [...x.accounts, acc] }; return a ? y : relink(y); }, a ? 'Hesap güncellendi' : 'Hesap eklendi'); onClose(); }}>
     <Field label="Ad">{(id) => <input id={id} required maxLength={60} value={v.name} placeholder="Örneğin Ziraat kredi" onChange={(e) => up({ name: e.target.value })} />}</Field>
     {!a && <Field label="Tür">{(id) => <Select id={id} value={v.type} onChange={(t) => up({ type: t as Account['type'] })} options={TYPES} />}</Field>}
     {credit ? <><div className="g2"><Field label="Hesap kesim günü">{(id) => <Select id={id} value={String(v.cutDay)} onChange={(x) => up({ cutDay: Number(x) })} options={days} />}</Field><Field label="Son ödeme günü">{(id) => <Select id={id} value={String(v.dueDay)} onChange={(x) => up({ dueDay: Number(x) })} options={days} />}</Field></div>
-      <div className="g2"><Field label="Kesilmiş ekstre borcu" hint={a ? `${dateLabel(a.startDate)} günündeki tutar` : 'Ödediysen boş bırak'}>{(id) => <Money id={id} value={st} onChange={setSt} />}</Field><Field label="Yeni dönem harcaması" hint={a ? `${dateLabel(a.startDate)} günündeki tutar` : 'Henüz ekstreye girmemiş'}>{(id) => <Money id={id} value={pe} onChange={setPe} />}</Field></div></>
+      {a?.facts?.length ? <p className="muted">Borcun {dateLabel(L.lastFact(a)!.cut)} ekstresinden hesaplanıyor.</p> : <div className="g2"><Field label="Kesilmiş ekstre borcu" hint={a ? `${dateLabel(a.startDate)} günündeki tutar` : 'Ödediysen boş bırak'}>{(id) => <Money id={id} value={st} onChange={setSt} />}</Field><Field label="Yeni dönem harcaması" hint={a ? `${dateLabel(a.startDate)} günündeki tutar` : 'Henüz ekstreye girmemiş'}>{(id) => <Money id={id} value={pe} onChange={setPe} />}</Field></div>}</>
       : <Field label="Bugünkü bakiye" hint={a ? 'Bankadakiyle tutmuyorsa gerçek bakiyeyi yaz.' : undefined}>{(id) => <Money id={id} value={bal} onChange={setBal} />}</Field>}
     {!a && <Field label="Bu tutarların tarihi" hint="Daha eski işlemleri sonradan yüklersen bakiyeye ikinci kez eklenmez. O gün yapıp bu tutara dahil ettiklerini ayrıca girme.">{(id) => <DateField id={id} max={today} value={v.startDate} onChange={(d) => up({ startDate: d })} />}</Field>}
     {err && <p className="err" role="alert">{err}</p>}
@@ -71,11 +72,17 @@ function Backup({ s }: { s: State }) {
     {!empty && <Confirm label="Bütün kayıtları sil" sure={`${s.accounts.length} hesap ve ${s.txs.length} işlemi sil`} onYes={() => replaceAll(() => ({ ...emptyState(), settings: { theme: s.settings.theme } }), 'Bütün kayıtlar silindi')} />}
   </div></Card>;
 }
+/** Yüklenen ekstrelerin ay ay dökümü; aradaki eksikler görünür. */
+function Facts({ a }: { a: Account }) {
+  const f = L.factsOf(a); if (!f.length) return null;
+  const g = L.gaps(a), miss = g.flatMap((x) => x.months), all = [...f.map((x) => ({ m: monthOf(x.cut), v: x.total as number | null })), ...miss.map((m) => ({ m, v: null }))].sort((x, y) => y.m.localeCompare(x.m));
+  return <details className="facts"><summary>{f.length} ekstre yüklü{miss.length ? `, ${miss.length} eksik` : ''}</summary>{all.map((x) => <Row key={x.m} title={monthLabel(x.m)} value={x.v === null ? <span className="err">Eksik</span> : tl(x.v)} />)}{miss.length > 0 && <p className="muted">Eksik ayların ekstresini yüklersen araya kendiliğinden yerleşir.</p>}</details>;
+}
 export function Accounts({ s, today }: { s: State; today: string }) {
   const [acc, setAcc] = useState<Account | 'new' | null>(null), [fx, setFx] = useState<Fixed | 'new' | null>(null);
   return <div className="cols"><div className="col">
     <Card title="Hesaplar ve kartlar" action={<button className="ghost" onClick={() => setAcc('new')}>Hesap ekle</button>}>{s.accounts.map((a) => { const c = a.type === 'credit', st = c ? L.statements(s, a, today) : [], open = c ? L.openPeriod(s, a, today) : null; const due = st.filter((x) => x.closed && x.remaining > 0);
-      return <div className="acc" key={a.id}><div><h3>{a.name}</h3><button className="ghost" aria-label={`${a.name}, düzenle`} onClick={() => setAcc(a)}>Düzenle</button></div><div className="two">{c ? <><span>Kesilen ekstre<b>{tl(due.reduce((n, x) => n + x.remaining, 0))}</b>{due[0] && `Son ödeme ${dateLabel(due[0].due)}`}</span><span>Yeni dönem<b>{tl(open!.amount)}</b>Kesim {dateLabel(open!.cut)}</span><span>Gelecek taksitler<b>{tl(st.filter((x) => x.cut > open!.cut).reduce((n, x) => n + x.remaining, 0))}</b></span></> : <span>Bakiye<b>{tl(L.balance(s, a, today))}</b></span>}</div></div>; })}{!s.accounts.length && <Empty>Henüz hesap yok.</Empty>}</Card>
+      return <div className="acc" key={a.id}><div><h3>{a.name}</h3><button className="ghost" aria-label={`${a.name}, düzenle`} onClick={() => setAcc(a)}>Düzenle</button></div><div className="two">{c ? <><span>Kesilen ekstre<b>{tl(due.reduce((n, x) => n + x.remaining, 0))}</b>{due[0] && `Son ödeme ${dateLabel(due[0].due)}`}</span><span>Yeni dönem<b>{tl(open!.amount)}</b>{open!.carried ? `${tl(open!.carried)} önceki borçtan, kesim ` : 'Kesim '}{dateLabel(open!.cut)}</span><span>Gelecek taksitler<b>{tl(st.filter((x) => x.cut > open!.cut).reduce((n, x) => n + x.remaining, 0))}</b></span></> : <span>Bakiye<b>{tl(L.balance(s, a, today))}</b>{a.facts?.length ? `${dateLabel(L.lastFact(a)!.cut)} dökümüne göre` : ''}</span>}</div>{c && <Facts a={a} />}</div>; })}{!s.accounts.length && <Empty>Henüz hesap yok.</Empty>}</Card>
     <Card title="Sabit ödemeler" sub="Kira, fatura, abonelik" action={s.accounts.length ? <button className="ghost" onClick={() => setFx('new')}>Ödeme ekle</button> : undefined}>{[...s.fixed].sort((a, b) => a.day - b.day).map((f) => <Row key={f.id} title={f.name} sub={`Her ayın ${f.day}. günü, ${s.accounts.find((a) => a.id === f.accountId)?.name ?? ''}`} value={tl(f.amount)} onClick={() => setFx(f)} />)}{s.fixed.length > 0 ? <Row strong title="Aylık toplam" value={tl(s.fixed.filter((f) => !f.endMonth || f.endMonth >= addMonths(monthOf(today), 1)).reduce((n, f) => n + f.amount, 0))} /> : <Empty>{s.accounts.length ? 'Her ay tekrarlayan ödemelerini ekle, ay sonu tahminine girsin.' : 'Önce bir hesap ekle.'}</Empty>}<RecurringHints s={s} today={today} add={(f) => update((x) => ({ ...x, fixed: [...x.fixed, { ...f, id: uid() }] }), `${f.name} sabit ödemelere eklendi`)} /></Card>
   </div><div className="col"><Backup s={s} /></div>
     {acc && <AccountForm s={s} a={acc === 'new' ? undefined : acc} today={today} onClose={() => setAcc(null)} />}{fx && <FixedForm s={s} f={fx === 'new' ? undefined : fx} today={today} onClose={() => setFx(null)} />}</div>;

@@ -1,6 +1,6 @@
 import type { Account, State, Tx } from './types.ts';
 import { addMonths, dateIn, dateLabel, dayOf, daysIn, diffDays, monthName, monthOf } from './dates.ts';
-import { balance, cutFor, dues, dueFor, forecast, norm, projection, shiftCut, sortedPayslips, splitAmount, type MonthLoad } from './ledger.ts';
+import { balance, cutFor, dues, dueFor, forecast, gaps, lastFact, norm, projection, schedule, shiftCut, sortedPayslips, splitAmount, statements, type MonthLoad } from './ledger.ts';
 import { groupSpending, isSpending, priceChanges, products } from './insights.ts';
 
 /** Son aylarda düzenli tekrar eden, sabit ödemelerde olmayan harcamalar */
@@ -55,8 +55,8 @@ export const regularIncome = (s: State) => { const p = sortedPayslips(s).at(-1);
 export function endingInstallments(s: State, today: string): { title: string; monthly: number; lastDue: string; left: number; id: string }[] {
   return s.txs.filter((t) => t.kind === 'expense' && (t.installments ?? 1) > 1).flatMap((t) => {
     const a = s.accounts.find((x) => x.id === t.accountId); if (!a || a.type !== 'credit') return [];
-    const first = t.firstCut ?? cutFor(a, t.date), n = t.installments!, due = Array.from({ length: n }, (_, i) => dueFor(a, shiftCut(a, first, i))), left = due.filter((d) => d >= today).length;
-    return left ? [{ title: t.title, monthly: splitAmount(t.amount, n)[1], lastDue: due.at(-1)!, left, id: t.id }] : [];
+    const fact = lastFact(a)?.cut ?? '', parts = schedule(a, t).map((p) => ({ ...p, due: dueFor(a, p.cut) })), open = parts.filter((p) => p.due >= today && (p.cut > fact || !t.parts || t.parts.some((x) => x.cut === p.cut)));
+    return open.length ? [{ title: t.title, monthly: open.at(-1)!.amount, lastDue: open.at(-1)!.due, left: open.length, id: t.id }] : [];
   }).sort((a, b) => a.lastDue.localeCompare(b.lastDue));
 }
 
@@ -89,6 +89,12 @@ export function tips(s: State, today: string, tl: (k: number) => string): Tip[] 
   const add = (id: string, tone: Tip['tone'], text: string, go?: string) => { if (!off.includes(id)) out.push({ id, tone, text, go }); };
   const neg = f.days.find((d) => d.balance < 0);
   if (neg && s.accounts.some((a) => a.type === 'bank')) add(`eksi:${neg.date}`, 'warn', `${dateLabel(neg.date)} günü banka hesabın ${tl(Math.abs(neg.balance))} eksiye düşüyor.`);
+  for (const a of s.accounts.filter((x) => x.type === 'credit' && lastFact(x)?.rate)) {
+    const roll = statements(s, a, today).find((x) => x.rolled)?.rolled; if (!roll) continue;
+    const cost = Math.round((roll * lastFact(a)!.rate! * 1.3) / 100);
+    add(`faiz:${a.id}:${lastFact(a)!.cut}`, 'warn', `${a.name}: ${tl(roll)} borç faizle yeni ekstreye geçiyor. Kapatmazsan yaklaşık ${tl(cost)} faiz ve vergi eklenir.`, 'hesaplar');
+  }
+  for (const a of s.accounts) { const g = gaps(a).flatMap((x) => x.months); if (g.length) add(`eksik:${a.id}:${g.join()}`, 'info', `${a.name}: ${g.map((m) => monthName(m)).join(', ')} ayında kesilen ekstre yüklü değil. O dönemin harcaması eksik görünür, borcun yine de doğru.`, 'hesaplar'); }
   for (const b of budgets(s, month, today)) { if (b.spent > b.limit) add(`butce:${month}:${b.category}`, 'warn', `${b.category} bütçesini ${tl(b.spent - b.limit)} aştın.`, 'harcama'); else if (b.pace > b.limit * 1.1) add(`hiz:${month}:${b.category}`, 'info', `Bu hızla ${b.category} harcaman ay sonunda ${tl(b.pace)} olur, bütçen ${tl(b.limit)}.`, 'harcama'); }
   for (const a of s.accounts.filter((x) => x.type === 'prepaid')) {
     const spent = s.txs.filter((t) => t.accountId === a.id && t.kind === 'expense' && t.date <= today && diffDays(t.date, today) < 30 && t.date >= a.startDate).reduce((n, t) => n + t.amount, 0), days = Math.min(30, diffDays(a.startDate, today) + 1), bal = balance(s, a, today);
@@ -107,7 +113,7 @@ export function tips(s: State, today: string, tl: (k: number) => string): Tip[] 
 
 /** Son aylarda banka hesabından yapılan sabit dışı harcamaya göre, ay sonuna kadar beklenen tutar */
 export function usualRemaining(s: State, today: string): number {
-  const banks = new Set(s.accounts.filter((a) => a.type === 'bank').map((a) => a.id)), m = monthOf(today), first = s.txs.reduce((x, t) => (t.date < x ? t.date : x), today), l: number[] = [];
+  const banks = new Set(s.accounts.filter((a) => a.type === 'bank').map((a) => a.id)), m = monthOf(today), first = s.txs.reduce((x, t) => (banks.has(t.accountId) && t.kind === 'expense' && t.date < x ? t.date : x), today), l: number[] = [];
   for (let i = 1; i <= 3; i++) { const k = addMonths(m, -i); if (dateIn(k, 1) >= first) l.push(s.txs.reduce((n, t) => (t.kind === 'expense' && !t.fixed && banks.has(t.accountId) && monthOf(t.date) === k ? n + t.amount : n), 0)); }
   if (!l.length) return 0;
   const a = l.sort((x, y) => x - y), mid = a[a.length >> 1];
@@ -122,7 +128,9 @@ export function checklist(s: State, today: string): Doc[] {
   if (pay) { const next = addMonths(pay.period, 1), due = addMonths(monthOf(pay.calcDate), 1), late = due < monthOf(today) || (due === monthOf(today) && dayOf(today) > dayOf(pay.calcDate)); out.push({ name: 'Bordro', done: !late, detail: late ? `${monthName(next)} bordrosu eksik` : `Son yüklenen ${monthName(pay.period)}` }); }
   for (const a of s.accounts) {
     const rows = s.txs.filter((t) => t.source === 'statement' && (t.accountId === a.id || (a.type !== 'credit' && t.toAccountId === a.id)));
-    if (a.type === 'credit') { const open = cutFor(a, today), cut = open === today ? open : shiftCut(a, open, -1); if (cut <= a.startDate) continue; const from = shiftCut(a, cut, -1), done = rows.some((t) => t.date > from && t.date <= cut); out.push({ name: a.name, done, detail: done ? `${dateLabel(cut)} ekstresi yüklü` : `${dateLabel(cut)} ekstresi eksik` }); }
+    const fact = lastFact(a);
+    if (a.type === 'credit' && fact) { const next = shiftCut(a, fact.cut, 1), done = next >= today || diffDays(next, today) < 2, g = gaps(a).flatMap((x) => x.months); out.push({ name: a.name, done: done && !g.length, detail: `${done ? `Son ekstre ${dateLabel(fact.cut)}` : `${dateLabel(next)} ekstresi eksik`}${g.length ? `, eksik aylar: ${g.map((m) => monthName(m)).join(', ')}` : ''}` }); }
+    else if (a.type === 'credit') { const open = cutFor(a, today), cut = open === today ? open : shiftCut(a, open, -1); if (cut <= a.startDate) continue; const from = shiftCut(a, cut, -1), done = rows.some((t) => t.date > from && t.date <= cut); out.push({ name: a.name, done, detail: done ? `${dateLabel(cut)} ekstresi yüklü` : `${dateLabel(cut)} ekstresi eksik` }); }
     else { if (diffDays(a.startDate, today) < 25) continue; const last = rows.reduce((x, t) => (t.date > x ? t.date : x), ''), done = !!last && diffDays(last, today) <= 31; out.push({ name: a.name, done, detail: last ? `Son hareket ${dateLabel(last)}` : 'Hesap hareketleri yüklenmedi' }); }
   }
   return out;

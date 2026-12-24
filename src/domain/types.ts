@@ -7,7 +7,10 @@ export interface Account {
   opening: number;
   /** Yalnızca kredi kartı */
   cutDay?: number; dueDay?: number; openingStatement?: number; openingPeriod?: number;
+  bank?: string; /** Kart ya da hesap numarasının son dört hanesi */ no?: string[]; facts?: Fact[];
 }
+/** Belgede yazan gerçek: kart ekstresinin borcu ya da hesap dökümünün son bakiyesi. Hesaplar en son belgeye dayanır. */
+export interface Fact { cut: string; prev: number; total: number; due?: string; min?: number; /** Aylık faiz, yüzde */ rate?: number; /** Hesap dökümünün ilk günü */ from?: string }
 export type Unit = 'adet' | 'kg' | 'lt';
 export interface Item { name: string; qty: number; unit: Unit; total: number }
 export type Context = 'Kişisel' | 'Ev' | 'Aile' | 'İş';
@@ -22,6 +25,14 @@ export interface Tx {
   fixed?: { id: string; month: string };
   statement?: string; // "kartId|kesim": Ödedim düğmesiyle yapılan kart ödemesi
   payslip?: string; // dönem
+  /** Bu satırın yazdığı kart ekstresinin kesim tarihi */
+  cut?: string;
+  /** Ekstrelerde görülen taksitler: gerçek kesim tarihi ve tutarı */
+  parts?: { no: number; cut: string; amount: number }[];
+  /** Belgedeki izler. Aynı satır ikinci kez kaydedilmez. */
+  refs?: string[]; card?: string; order?: string;
+  /** Karşı hesap henüz eklenmemişse kartın son dört hanesi ya da banka adı */
+  toward?: string;
   reimbursed?: boolean; // iş harcaması geri alındı
   source: 'manual' | 'statement' | 'payslip' | 'fixed';
 }
@@ -41,5 +52,5 @@ export interface State {
   demo?: boolean;
 }
 export const emptyState = (): State => ({ v: 1, accounts: [], txs: [], fixed: [], payslips: [], rules: {}, settings: {} });
-export const CATEGORIES = ['Market', 'Yeme içme', 'Faturalar', 'Kira ve aidat', 'Ulaşım', 'Sağlık', 'Giyim', 'Ev ve eşya', 'Eğitim', 'Abonelik', 'Eğlence', 'Bağış', 'Vergi ve ücret', 'Diğer'];
+export const CATEGORIES = ['Market', 'Yeme içme', 'Faturalar', 'Kira ve aidat', 'Ulaşım', 'Sağlık', 'Giyim', 'Ev ve eşya', 'Eğitim', 'Abonelik', 'Eğlence', 'Bağış', 'İnternet alışverişi', 'Çocuk', 'Sigorta', 'Tatil ve konaklama', 'Vergi ve ücret', 'Faiz ve kart masrafı', 'Kişilere gönderilen', 'Diğer'];
 export const CONTEXTS: Context[] = ['Kişisel', 'Ev', 'Aile', 'İş'];

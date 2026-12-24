@@ -1,17 +1,24 @@
-import type { Account, State, Tx, PayslipRecord, Fixed } from './types.ts';
+import type { Account, Fact, State, Tx, PayslipRecord, Fixed } from './types.ts';
 import { addDays, addMonths, dateIn, dayOf, diffDays, monthName, monthOf } from './dates.ts';
 
 export const norm = (s: string) => s.toLocaleLowerCase('tr').replace(/ı/g, 'i').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /* ---------- Kredi kartı dönemleri ---------- */
 const card = (a: Account) => ({ cut: a.cutDay ?? 1, due: a.dueDay ?? 11 });
+export const factsOf = (a: Account): Fact[] => (a.facts?.length ? [...a.facts].sort((x, y) => x.cut.localeCompare(y.cut)) : []);
+export const lastFact = (a: Account): Fact | undefined => factsOf(a).at(-1);
 /** İşlemin gireceği ilk hesap kesimi. Kesim günü yapılan harcama o kesime girer. */
 export function cutFor(a: Account, date: string): string {
-  const c = dateIn(monthOf(date), card(a).cut);
+  const f = factsOf(a), last = f.at(-1)?.cut ?? '';
+  // Yüklenmiş ekstrelerde gerçek kesim tarihi kullanılır: banka kesim gününü değiştirmiş olabilir.
+  if (date <= last) { const hit = f.find((x) => x.cut >= date); if (hit && diffDays(date, hit.cut) <= 31) return hit.cut; }
+  let c = dateIn(monthOf(date), card(a).cut);
+  if (date > last && c <= last && date <= c) c = dateIn(addMonths(monthOf(date), 1), card(a).cut);
   return date <= c ? c : dateIn(addMonths(monthOf(date), 1), card(a).cut);
 }
-export const shiftCut = (a: Account, cut: string, n: number) => dateIn(addMonths(monthOf(cut), n), card(a).cut);
+export const shiftCut = (a: Account, cut: string, n: number) => { const m = addMonths(monthOf(cut), n); return factsOf(a).find((f) => monthOf(f.cut) === m)?.cut ?? dateIn(m, card(a).cut); };
 export function dueFor(a: Account, cut: string): string {
+  const known = a.facts?.find((f) => f.cut === cut)?.due; if (known) return known;
   const { cut: c, due } = card(a), d = dateIn(due > c ? monthOf(cut) : addMonths(monthOf(cut), 1), due);
   return d > cut ? d : addDays(cut, due - c); // kısa aylarda iki gün aynı güne sıkışırsa
 }
@@ -22,8 +29,42 @@ export function splitAmount(total: number, n: number): number[] {
 }
 /** Kart eklendiğinde açık olan dönem. Kesim günü eklenen kartta girilen "kesilmiş ekstre" o günün ekstresidir. */
 export const openingCut = (a: Account) => { const c = cutFor(a, a.startDate); return c === a.startDate ? shiftCut(a, c, 1) : c; };
-export interface Statement { cut: string; due: string; amount: number; installment: number; paid: number; remaining: number; closed: boolean }
+export interface Statement { cut: string; due: string; amount: number; installment: number; paid: number; remaining: number; closed: boolean; min?: number; /** Asgarisi ödenip faizle yeni ekstreye geçen borç */ rolled?: number; /** Önceki ekstreden devralınan */ carried?: number }
+/** Taksitlerin hangi ekstrede ne kadar göründüğü. Ekstrede görülenler gerçektir, kalanlar son görülene göre ilerler. */
+export function schedule(a: Account, t: Tx): { cut: string; amount: number; no: number }[] {
+  const n = t.kind === 'expense' ? Math.max(1, t.installments ?? 1) : 1, sign = t.kind === 'refund' ? -1 : 1;
+  if (n > 1 && t.parts?.length) {
+    const seen = [...t.parts].sort((x, y) => x.no - y.no), at = (no: number) => { const hit = seen.find((p) => p.no === no); if (hit) return hit; const p = seen.filter((x) => x.no < no).at(-1) ?? seen[0]; return { no, cut: shiftCut(a, p.cut, no - p.no), amount: p.amount }; };
+    return Array.from({ length: n }, (_, i) => at(i + 1));
+  }
+  const first = t.cut && n === 1 ? t.cut : t.firstCut ?? cutFor(a, t.date);
+  return splitAmount(sign * t.amount, n).map((amount, i) => ({ no: i + 1, cut: i ? shiftCut(a, first, i) : first, amount }));
+}
+/** Borç son ekstrede yazan tutardan başlar, üstüne yalnızca o ekstreden sonrakiler eklenir. */
+function anchored(s: State, a: Account, today: string, f: Fact): Statement[] {
+  const map = new Map<string, { amount: number; installment: number }>([[f.cut, { amount: f.total, installment: 0 }]]), next = shiftCut(a, f.cut, 1); let pool = 0;
+  const add = (cut: string, v: number, inst: boolean) => { const e = map.get(cut) ?? { amount: 0, installment: 0 }; e.amount += v; if (inst) e.installment += v; map.set(cut, e); };
+  add(cutFor(a, today) > f.cut ? cutFor(a, today) : next, 0, false); add(next, 0, false);
+  for (const t of s.txs) {
+    if (t.kind === 'transfer' && t.toAccountId === a.id && (t.cut ? t.cut > f.cut : t.date >= f.cut) && t.date <= today) pool += t.amount;
+    if (t.accountId !== a.id || (t.kind !== 'expense' && t.kind !== 'refund')) continue;
+    const parts = schedule(a, t), inst = parts.length > 1;
+    // Kesimden hemen önce elle girilmiş ama ekstrede çıkmamış alışveriş sonraki ekstreye düşer.
+    if (!inst && !t.cut && parts[0].cut <= f.cut && diffDays(t.date, f.cut) <= 5) { add(next, parts[0].amount, false); continue; }
+    for (const p of parts) if (p.cut > f.cut) add(p.cut, p.amount, inst);
+  }
+  const out: Statement[] = []; let carry = 0;
+  for (const [cut, e] of [...map].sort(([x], [y]) => x.localeCompare(y))) {
+    const carried = carry || undefined, amount = e.amount + carry, due = dueFor(a, cut), min = cut === f.cut ? f.min : undefined; carry = 0;
+    if (amount < 0) pool -= amount;
+    const owed = Math.max(0, amount), paid = Math.min(pool, owed); pool -= paid; let remaining = owed - paid, rolled: number | undefined;
+    if (remaining > 0 && min && paid >= min && today > businessDay(due)) { rolled = carry = remaining; remaining = 0; }
+    out.push({ cut, due, amount, installment: e.installment, paid, remaining, closed: cut < today || cut === f.cut, min, rolled, carried });
+  }
+  return out;
+}
 export function statements(s: State, a: Account, today: string): Statement[] {
+  const fact = lastFact(a); if (fact) return anchored(s, a, today, fact);
   const openCut = openingCut(a);
   const map = new Map<string, { amount: number; installment: number }>();
   const add = (cut: string, v: number, inst: boolean) => { const e = map.get(cut) ?? { amount: 0, installment: 0 }; e.amount += v; if (inst) e.installment += v; map.set(cut, e); };
@@ -36,8 +77,8 @@ export function statements(s: State, a: Account, today: string): Statement[] {
     if (t.kind === 'transfer' && t.toAccountId === a.id && t.date >= a.startDate) { const m = t.statement?.startsWith(`${a.id}|`) ? monthOf(t.statement.slice(a.id.length + 1)) : ''; if (m) tagged.set(m, (tagged.get(m) ?? 0) + t.amount); else pool += t.amount; }
     if (t.accountId !== a.id || (t.kind !== 'expense' && t.kind !== 'refund')) continue;
     const n = t.kind === 'expense' ? Math.max(1, t.installments ?? 1) : 1;
-    let first = t.firstCut ?? cutFor(a, t.date);
-    if (!t.firstCut && first < openCut && t.date >= a.startDate) first = openCut;
+    let first = t.cut && n === 1 ? t.cut : t.firstCut ?? cutFor(a, t.date);
+    if (!t.firstCut && !t.cut && first < openCut && t.date >= a.startDate) first = openCut;
     splitAmount(t.kind === 'refund' ? -t.amount : t.amount, n).forEach((v, i) => {
       const cut = shiftCut(a, first, i);
       if (cut > openCut || (cut === openCut && t.date >= a.startDate)) add(cut, v, n > 1);
@@ -63,7 +104,12 @@ export function effect(t: Tx, id: string): number {
   if (t.kind === 'transfer' && t.toAccountId === id) v += t.amount;
   return v;
 }
-export const balance = (s: State, a: Account, today: string) => a.opening + s.txs.reduce((n, t) => (t.date >= a.startDate && t.date <= today ? n + effect(t, a.id) : n), 0);
+export const balance = (s: State, a: Account, today: string): number => {
+  const f = lastFact(a); if (!f || a.type === 'credit') return plainBalance(s, a, today);
+  // Dökümün son gününe kadarki her şey bakiyenin içindedir; o gün elle girilen yeni işlem sonradan yapılmış sayılır.
+  return f.total + s.txs.reduce((n, t) => (t.date <= today && (t.date > f.cut || (t.date === f.cut && t.source === 'manual' && !t.refs)) ? n + effect(t, a.id) : n), 0);
+};
+const plainBalance = (s: State, a: Account, today: string) => a.opening + s.txs.reduce((n, t) => (t.date >= a.startDate && t.date <= today ? n + effect(t, a.id) : n), 0);
 
 /* ---------- Bordro ---------- */
 const VARIABLE = /harcirah|ikramiye|prim|avans/;
@@ -75,7 +121,7 @@ export const mealAmount = (p: PayslipRecord) => p.deductions.filter((d) => isMea
 export const sortedPayslips = (s: State) => [...s.payslips].sort((a, b) => a.period.localeCompare(b.period));
 
 /* ---------- Bu ayın ödemeleri ---------- */
-export interface Due { key: string; name: string; date: string; amount: number; done: boolean; cash: boolean; estimated: boolean; later: boolean; kind: 'card' | 'fixed'; accountId: string; cut?: string; month?: string; undoTx?: string; partial?: number }
+export interface Due { key: string; name: string; date: string; amount: number; done: boolean; cash: boolean; estimated: boolean; later: boolean; kind: 'card' | 'fixed'; accountId: string; cut?: string; month?: string; undoTx?: string; partial?: number; min?: number; rolled?: number }
 const fixedActive = (f: Fixed, month: string) => dateIn(month, f.day) >= f.startDate && (!f.endMonth || month <= f.endMonth);
 const fixedTx = (s: State, f: Fixed, m: string) => s.txs.find((t) => t.fixed?.id === f.id && t.fixed.month === m);
 const isCredit = (s: State, id: string) => s.accounts.find((a) => a.id === id)?.type === 'credit';
@@ -94,9 +140,9 @@ export function dues(s: State, today: string): Due[] {
   for (const a of s.accounts.filter((x) => x.type === 'credit')) for (const st of statements(next, a, today)) {
     if (st.amount <= 0 || (st.due > end && !st.closed)) continue;
     const key = `${a.id}|${st.cut}`, name = `${a.name} ekstresi`, tags = s.txs.filter((t) => t.statement?.startsWith(`${a.id}|`) && monthOf(t.statement.slice(a.id.length + 1)) === monthOf(st.cut)), quick = tags.at(-1);
-    const base = { key, name, date: st.due, cash: true, kind: 'card' as const, accountId: a.id, cut: st.cut, undoTx: quick?.id, later: st.due > end };
+    const base = { key, name, date: st.due, cash: true, kind: 'card' as const, accountId: a.id, cut: st.cut, undoTx: quick?.id, later: st.due > end, min: st.min && st.paid < st.min ? st.min - st.paid : undefined, rolled: st.rolled };
     if (st.remaining > 0) out.push({ ...base, amount: st.remaining, done: false, estimated: !st.closed, partial: st.paid || undefined });
-    else if (monthOf(st.due) >= month || (quick && monthOf(quick.date) === month)) out.push({ ...base, amount: st.amount, done: true, estimated: false });
+    else if (st.rolled ? monthOf(st.due) === month : monthOf(st.due) >= month || (quick && monthOf(quick.date) === month)) out.push({ ...base, amount: st.rolled ? st.paid : st.amount, done: true, estimated: false });
   }
   for (const f of s.fixed) {
     const cash = s.accounts.find((a) => a.id === f.accountId)?.type === 'bank';
@@ -107,6 +153,10 @@ export function dues(s: State, today: string): Due[] {
     }
   }
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name, 'tr'));
+}
+/** Yüklenen ekstreler arasındaki boşluklar */
+export function gaps(a: Account): { months: string[]; from: string; to: string; unknown: number }[] {
+  const f = factsOf(a); return f.slice(1).flatMap((g, i) => { const p = f[i], n = monthDiff(monthOf(p.cut), monthOf(g.cut)) - 1; return n > 0 && diffDays(p.cut, g.cut) > 45 ? [{ months: Array.from({ length: n }, (_, k) => addMonths(monthOf(p.cut), k + 1)), from: p.cut, to: g.cut, unknown: g.prev - p.total }] : []; });
 }
 /** Cumartesi ve pazara gelen son ödeme günü pazartesiye uzar. */
 export const businessDay = (d: string) => { const [y, m, x] = d.split('-').map(Number), w = new Date(Date.UTC(y, m - 1, x)).getUTCDay(); return w === 6 ? addDays(d, 2) : w === 0 ? addDays(d, 1) : d; };

@@ -4,8 +4,8 @@ import { norm } from '../domain/ledger.ts';
 import type { TextItem } from './payslip.ts';
 import type { Cell } from './xlsx.ts';
 
-export interface Row { date: string; title: string; amount: number; kind: 'expense' | 'refund' | 'income' | 'payment'; installment?: { no: number; total: number }; sure: boolean }
-export interface ParsedStatement { rows: Row[]; skipped: string[]; chainOk: boolean; cutDate?: string; total?: number }
+export interface Row { date: string; title: string; amount: number; kind: 'expense' | 'refund' | 'income' | 'payment'; installment?: { no: number; total: number }; sure: boolean; raw?: string; /** Belgedeki izi: aynı satır ikinci kez kaydedilmez */ ref?: string; card?: string; order?: string; /** Taksitli alışverişin toplamı */ whole?: number; person?: boolean; own?: string; toCard?: string; hint?: string; balance?: number }
+export interface ParsedStatement { rows: Row[]; skipped: string[]; chainOk: boolean; cutDate?: string; total?: number; bank?: string; cards?: string[]; holder?: string; dueDate?: string; prev?: number; min?: number; rate?: number; /** Önceki borç + satırlar = dönem borcu */ exact?: boolean; diff?: number; /** Hesap hareketleri: ilk işlemden önceki ve son işlemden sonraki bakiye */ opening?: number; closing?: number; from?: string; to?: string }
 
 /** Aynı yükseklikteki metin parçalarını soldan sağa tek satırda birleştirir. */
 export function toLines(items: TextItem[]): string[] {
@@ -15,8 +15,8 @@ export function toLines(items: TextItem[]): string[] {
     if (r && r.y - i.y <= 2.5) r.items.push(i); else rows.push({ y: i.y, items: [i] });
   }
   return rows.map((r) => {
-    let out = '', end = 0;
-    for (const i of r.items.sort((a, b) => a.x - b.x)) { out += (out && i.x - end > 1 ? ' ' : '') + i.str.trim(); end = i.x + i.w; }
+    let out = '', end = 0, open = false;
+    for (const i of r.items.sort((a, b) => a.x - b.x)) { out += (out && (open || i.x - end > 1 || /^\s/.test(i.str)) ? ' ' : '') + i.str.trim(); end = i.x + i.w; open = /\s$/.test(i.str); }
     return out;
   });
 }
@@ -70,7 +70,7 @@ function takeInstallment(s: string): { rest: string; inst?: Row['installment']; 
 }
 const SUMMARY = /^(onceki |bir onceki |toplam |son |guncel |kalan )*(donem|ekstre|hesap ozeti|hesap)( ici)? borc|asgari|^(genel |ara |sayfa )?toplam(i)?\b(?! (gida|market|enerj))|^devreden|^devir\b|itibariyla|itibari ile|^(acilis |kapanis |son |donem sonu )?bakiye|limit(i|iniz)?$|son odeme tarih|hesap kesim|kesim tarih/;
 const PAYMENT = /odeme(niz|si|n)?\b|tesekkur|tahsilat/, SERVICE = /hizmet|iyzico|paytr|otomatik|sipay|param\b|papara|fatura/;
-type Raw = { date: string; title: string; v: number; signed: boolean; split?: boolean; balance?: number; installment?: Row['installment']; sure: boolean; line: string };
+type Raw = { date: string; title: string; v: number; signed: boolean; split?: boolean; balance?: number; installment?: Row['installment']; sure: boolean; line: string; raw?: string };
 
 /** Bozuk bir dosyadaki aşırı uzun satır ve rakam dizileri okuyucuyu kilitlemesin. Bir IBAN 26 karakterdir. */
 const tame = (l: string) => l.slice(0, 2000).replace(/[\d.,]{40,}/g, ' ').replace(/ {2,}/g, ' ');
@@ -103,7 +103,7 @@ export function parseStatement(input: string[], type: 'bank' | 'credit' | 'prepa
       if (SUMMARY.test(norm(t.rest))) continue;
       if (!v || !t.rest) { skipped.push(line); continue; }
       const plus = /\+/.test(r[cAmt] ?? '');
-      raw.push({ date: d[0], title: t.rest, v, signed: split || v < 0 || plus, split: split && !!(o || n), balance: cBal >= 0 && r[cBal] ? toKurus(r[cBal]) ?? undefined : undefined, installment: t.inst, sure: !t.vague, line });
+      raw.push({ date: d[0], title: t.rest, v, signed: split || v < 0 || plus, split: split && !!(o || n), balance: cBal >= 0 && r[cBal] ? toKurus(r[cBal]) ?? undefined : undefined, installment: t.inst, sure: !t.vague, line, raw: cTitle >= 0 ? r[cTitle] : undefined });
     }
   } else lines.forEach((full) => {
     const isTable = full.includes('\t'), line = full.replace(/\t/g, ' ').replace(/\s+/g, ' ').trim();
@@ -140,7 +140,7 @@ export function parseStatement(input: string[], type: 'bank' | 'credit' | 'prepa
   const tableCard = type === 'credit' && H >= 0;
   const negative = tableCard && raw.filter((r) => !r.split && r.v < 0).length * 2 > raw.length; // harcamayı eksi yazan döküm
   const rows = raw.map((r, i): Row => {
-    const n = norm(r.title), row = { date: r.date, title: r.title, sure: r.sure };
+    const n = norm(r.title), row = { date: r.date, title: r.title, sure: r.sure, raw: r.raw ?? r.title, balance: r.balance };
     if (type === 'credit') {
       // Metin satırında gelen para artıdır. Tabloda işaret yoksa harcama sayılır.
       const back = tableCard && !r.split ? r.v < 0 !== negative : r.signed && r.v > 0;

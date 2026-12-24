@@ -5,12 +5,16 @@ import { applyPayslip, applyPlan, pickAccount, planImport, toRecord, type PlanRo
 import { cutFor, norm, openingCut, statements } from '../domain/ledger.ts';
 import { guessCategory } from '../domain/insights.ts';
 import { dateLabel, monthLabel, monthOf } from '../domain/dates.ts';
-import { parsePayslip, type Payslip, type TextItem } from '../parsers/payslip.ts';
+import { parsePayslip, type Payslip } from '../parsers/payslip.ts';
+import { readBank } from '../parsers/banks.ts';
+import { readAccount } from '../parsers/account.ts';
+import { importAll, type BatchDoc } from '../domain/batch.ts';
 import { readHtmlTable, readXlsx } from '../parsers/xlsx.ts';
 import { cellLines, csvLines, MAX_LINES, parseStatement, toLines } from '../parsers/statement.ts';
-import { readPdf } from '../parsers/pdf.ts';
+import { readPdf, type PdfDoc } from '../parsers/pdf.ts';
 import { parseReceipts, type Receipt } from '../parsers/receipt.ts';
 import { update } from '../store.ts';
+import { Unknowns } from './Extras.tsx';
 import { Field, Modal, Money, Select, tl } from '../ui.tsx';
 
 type Doc = { name: string; lines: string[] };
@@ -23,33 +27,46 @@ export function Upload({ s, onClose, manual, goIncome, receipts, today, paste, s
   const takeText = (t: string) => { try { const r = parseReceipts(t, today); if (!s.accounts.length) return setPerr('Önce Hesaplar sayfasından bir hesap ekle.'); receipts(r); } catch (e: any) { setPerr(e?.message ?? 'Okunamadı'); } };
   const say = (m: string) => setMsgs((x) => [...x, m]);
   const addDoc = (name: string, lines: string[]) => (lines.length > MAX_LINES ? say(`${name}: çok uzun (${lines.length} satır). Bankadan daha kısa bir dönem indir.`) : setDocs((d) => [...d, { name, lines }]));
+  const [batch, setBatch] = useState<BatchDoc[]>([]), [saved, setSaved] = useState(false);
+  /** Bankası belli ve bakiyeleri tutan hesap dökümü, tek tek onay istemeden toplu listeye girer. */
+  const tryAccount = (name: string, lines: string[]) => { if (lines.length > MAX_LINES) return false; const p = readAccount(parseStatement(lines, 'bank'), lines); if (!p.exact || !p.bank || p.skipped.length || !p.cards?.length) return false; setBatch((b) => [...b, { name, type: 'bank', parsed: p }]); return true; };
   async function read(f: File, password?: string) {
     if (/^image\//.test(f.type) || /\.(jpe?g|png|heic|webp)$/i.test(f.name)) return say(`${f.name}: fotoğrafı Claude sohbetine gönder, verdiği fiş verisini aşağıdaki kutuya yapıştır.`);
     if (f.size > (/\.(pdf|xlsx)$/i.test(f.name) ? 25e6 : 5e6)) return say(`${f.name}: dosya çok büyük.`);
     if (/\.json$/i.test(f.name)) return takeText(await f.text());
-    if (/\.xlsx?$/i.test(f.name)) { try { const b = await f.arrayBuffer(), h = new Uint8Array(b.slice(0, 4)); if (h[0] === 0xd0 && h[1] === 0xcf) return say(`${f.name}: eski Excel biçimi (.xls) okunamıyor. Bankadan .xlsx, CSV ya da PDF indir.`); const rows = h[0] === 0x50 && h[1] === 0x4b ? await readXlsx(b) : readHtmlTable(decode(b)); addDoc(f.name, cellLines(rows)); } catch { say(`${f.name}: Excel dosyası açılamadı. PDF ya da CSV ile dene.`); } return; }
-    if (/\.(csv|txt)$/i.test(f.name) || f.type === 'text/csv') { const text = decode(await f.arrayBuffer()); if (/"fisler"/.test(text)) return takeText(text); addDoc(f.name, csvLines(text)); return; }
-    let pages: TextItem[][];
-    try { pages = await readPdf(await f.arrayBuffer(), password); } catch (e: any) { if (e?.name === 'PasswordException') setLocked((l) => [...l, { file: f, wrong: !!password }]); else say(`${f.name}: dosya açılamadı. PDF, Excel ya da CSV olduğundan emin ol.`); return; }
-    const all = pages.flat(), text = all.map((i) => i.str).join(' ');
+    if (/\.xlsx?$/i.test(f.name)) { try { const b = await f.arrayBuffer(), h = new Uint8Array(b.slice(0, 4)); if (h[0] === 0xd0 && h[1] === 0xcf) return say(`${f.name}: eski Excel biçimi (.xls) okunamıyor. Bankadan .xlsx, CSV ya da PDF indir.`); const rows = h[0] === 0x50 && h[1] === 0x4b ? await readXlsx(b) : readHtmlTable(decode(b)); const lines = cellLines(rows); if (!tryAccount(f.name, lines)) addDoc(f.name, lines); } catch { say(`${f.name}: Excel dosyası açılamadı. PDF ya da CSV ile dene.`); } return; }
+    if (/\.(csv|txt)$/i.test(f.name) || f.type === 'text/csv') { const text = decode(await f.arrayBuffer()); if (/"fisler"/.test(text)) return takeText(text); const lines = csvLines(text); if (!tryAccount(f.name, lines)) addDoc(f.name, lines); return; }
+    let pdf: PdfDoc;
+    try { pdf = await readPdf(await f.arrayBuffer(), password); } catch (e: any) { if (e?.name === 'PasswordException') setLocked((l) => [...l, { file: f, wrong: !!password }]); else say(`${f.name}: dosya açılamadı. PDF, Excel ya da CSV olduğundan emin ol.`); return; }
+    if (pdf.pictures.length) {
+      try { const lines = await readImages(pdf.pictures, (x) => setBusy(`${f.name}: ${x}`)); if (!tryAccount(f.name, lines)) addDoc(f.name, lines); } catch (e: any) { say(`${f.name}: bu belge resim olarak kaydedilmiş ve okunamadı (${e?.message ?? 'bilinmeyen hata'}). Bankadan Excel ya da PDF döküm indirip dene.`); }
+      return;
+    }
+    const pages = pdf.pages, all = pages.flat(), text = all.map((i) => i.str).join(' ');
     if (text.trim().length < 40) return say(`${f.name}: içinde metin yok, taranmış görüntü olabilir. Bankanın verdiği orijinal PDF’i yükle.`);
     if (/Net Ödenen/.test(text) && /Bordro/.test(text)) { try { const p = parsePayslip(pages[0]); if (p.verified) { update((x) => applyPayslip(x, toRecord(p))); setSlips((n) => n + 1); say(`${monthLabel(p.period)} bordrosu eklendi. Yatan ${tl(p.netPaid)}.`); } else setBad((b) => [...b, p]); } catch (e: any) { say(`${f.name}: bordro okunamadı. ${e?.message ?? ''}`); } return; }
-    addDoc(f.name, pages.flatMap(toLines));
+    const lines = pages.map(toLines), bank = readBank(lines);
+    if (bank?.exact) return setBatch((b) => [...b, { name: f.name, type: 'credit', parsed: bank }]);
+    if (bank) say(`${f.name}: satırların toplamı ekstredeki borçtan ${tl(Math.abs(bank.diff ?? 0))} farklı. Satırları tek tek kontrol et.`);
+    if (!bank && tryAccount(f.name, lines.flat())) return;
+    addDoc(f.name, lines.flat());
   }
   async function take(list: FileList | File[]) { setMsgs([]); for (const f of [...list]) { setBusy(f.name); await read(f); } setBusy(''); }
-  if (docs.length) return <Review key={docs[0].name + docs.length} s={s} doc={docs[0]} left={docs.length - 1} onDone={(m) => { say(m); setDocs((d) => d.slice(1)); }} onClose={onClose} />;
+  if (batch.length && !busy) return <Batch s={s} docs={batch} onClose={onClose} onDone={(m) => { say(m); setSaved(true); setBatch([]); }} />;
+  if (docs.length && !busy) return <Review key={docs[0].name + docs.length} s={s} doc={docs[0]} left={docs.length - 1} onDone={(m) => { say(m); setDocs((d) => d.slice(1)); }} onClose={onClose} />;
   return <Modal keep title="Belge yükle" onClose={onClose}><div className="form">
-    <div className={`drop${over ? ' over' : ''}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer.files); }}><h3>Bordro veya ekstre</h3><p className="muted">PDF, Excel ya da CSV. Birden fazla dosya seçebilirsin. Dosyalar cihazından çıkmaz.</p><label className="btn pri file">Dosya seç<input type="file" multiple accept=".pdf,.csv,.txt,.xlsx,.xls,.json,image/*" onChange={(e) => { const l = [...(e.target.files ?? [])]; e.target.value = ''; take(l); }} /></label></div>
-    {busy && <p role="status">{busy} okunuyor…</p>}<div role="status">{msgs.map((m, i) => <p key={i} style={{ padding: '6px 0', fontSize: 15 }}>{m}</p>)}</div>
+    <div className={`drop${over ? ' over' : ''}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer.files); }}><h3>Bordro veya ekstre</h3><p className="muted">PDF, Excel ya da CSV. Hepsini birden seçebilirsin; hesaplar ve kartlar kendiliğinden açılır. Dosyalar cihazından çıkmaz.</p><label className="btn pri file">Dosya seç<input type="file" multiple accept=".pdf,.csv,.txt,.xlsx,.xls,.json,image/*" onChange={(e) => { const l = [...(e.target.files ?? [])]; e.target.value = ''; take(l); }} /></label></div>
+    {busy && <p role="status">{busy}{/okunuyor/.test(busy) ? '…' : ' okunuyor…'}</p>}<div role="status">{msgs.map((m, i) => <p key={i} style={{ padding: '6px 0', fontSize: 15 }}>{m}</p>)}</div>
     {locked[0] && <form onSubmit={async (e) => { e.preventDefault(); const [l] = locked; setLocked((x) => x.slice(1)); setBusy(l.file.name); await read(l.file, pw); setPw(''); setBusy(''); }}><Field label={`${locked[0].file.name} şifresi`} hint={locked[0].wrong ? 'Şifre yanlış, yeniden dene. Şifre saklanmaz.' : 'Şifre yalnızca bu dosyayı açmak için kullanılır, saklanmaz.'}>{(id) => <input id={id} type="password" autoComplete="off" required value={pw} onChange={(e) => setPw(e.target.value)} />}</Field><div className="btns"><button className="btn pri">Aç</button><button type="button" className="btn" onClick={() => setLocked((x) => x.slice(1))}>Atla</button></div></form>}
     {bad[0] && <div className="note w"><span><b>{monthLabel(bad[0].period)} bordrosunda toplamlar tutmuyor.</b> Yatan {tl(bad[0].netPaid)}. {bad[0].checks.filter((c) => !c.ok).map((c) => `${c.label}: fark ${tl(Math.abs(c.diff))}.`).join(' ')}</span><span className="btns"><button className="btn" onClick={() => { const p = bad[0]; update((x) => applyPayslip(x, toRecord(p))); setSlips((n) => n + 1); setBad((b) => b.slice(1)); }}>Yine de ekle</button><button className="btn" onClick={() => setBad((b) => b.slice(1))}>Ekleme</button></span></div>}
     <form onSubmit={(e) => { e.preventDefault(); takeText(paste); }}><Field label="Fiş verisi" hint="Fiş fotoğrafını Claude sohbetine gönder, verdiği kod kutusunu kopyalayıp buraya yapıştır.">{(id) => <textarea id={id} value={paste} style={{ minHeight: 88 }} autoComplete="off" autoCorrect="off" spellCheck={false} aria-invalid={!!perr} onChange={(e) => { setPaste(e.target.value); setPerr(''); }} />}</Field>{perr && <p className="err" role="alert">{perr}</p>}<button className="btn pri" disabled={!paste.trim()}>Fişi aç</button></form>
     {slips > 0 && !busy && <button className="btn pri" onClick={goIncome}>Geliri gör</button>}
-    {!slips && <button className="ghost" onClick={manual}>Belge yok, elle ekle</button>}
+    {saved && !busy && <Unknowns s={s} />}
+    {!slips && !saved && <button className="ghost" onClick={manual}>Belge yok, elle ekle</button>}
   </div></Modal>;
 }
 function Review({ s, doc, left, onDone, onClose }: { s: State; doc: Doc; left: number; onDone: (m: string) => void; onClose: () => void }) {
-  const make = (id: string) => { const a = s.accounts.find((x) => x.id === id); if (!a) return null; const p = parseStatement(doc.lines, a.type); return { a, p, rows: planImport(s, a, p) }; };
+  const make = (id: string) => { const a = s.accounts.find((x) => x.id === id); if (!a) return null; const raw = parseStatement(doc.lines, a.type), p = a.type === 'bank' ? readAccount(raw, doc.lines) : raw; return { a, p, rows: planImport(s, a, p) }; };
   const [first] = useState(() => make(pickAccount(doc.name.replace(/\.\w+$/, ''), s.accounts) ?? pickAccount(doc.lines.slice(0, Math.max(0, doc.lines.findIndex((l) => /^\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/.test(l))) || 0).slice(0, 15).join(' '), s.accounts) ?? (s.accounts.length === 1 ? s.accounts[0].id : '')));
   const [plan, setPlan] = useState(first), [rows, setRows] = useState<PlanRow[]>(first?.rows ?? []), [ok, setOk] = useState(false), [total, setTotal] = useState<number | null>(first?.p.total ?? null), [only, setOnly] = useState(false);
   const pick = (id: string) => { const m = make(id); setPlan(m); setRows(m?.rows ?? []); setTotal(m?.p.total ?? null); setOk(false); setOnly(false); };
@@ -76,5 +93,26 @@ function Review({ s, doc, left, onDone, onClose }: { s: State; doc: Doc; left: n
       {canFix && <label className="check"><input type="checkbox" checked={fix} onChange={(e) => setFix(e.target.checked)} />Farkı kartın açılış borcuna yansıt (kartı eklerken bu dönemde birikmiş borcu yazmadıysan)</label>}
       <label className="check"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />Satırları ve toplamı belgeyle karşılaştırdım</label></>}
     <div className="foot"><button className="btn sp" onClick={() => onDone(`${doc.name} atlandı.`)}>Bu dosyayı atla</button><button className="btn pri" disabled={!ok || !(on.length + patches)} onClick={() => { const m = [on.length ? `${on.length} işlem eklendi` : '', patches ? `${patches} kayıt güncellendi` : ''].filter(Boolean).join(', '); update((x) => { const rules = { ...x.rules }; for (const r of on) if (r.tx.category && r.tx.kind === 'expense' && !r.tx.fixed && guessCategory(x, r.tx.title) !== r.tx.category) rules[norm(r.tx.title)] = r.tx.category; const y = applyPlan(x, rows); return { ...y, rules, accounts: canFix && fix ? y.accounts.map((z) => (z.id === acc ? { ...z, openingPeriod: (z.openingPeriod ?? 0) + gap! } : z)) : y.accounts }; }, m); onDone(`${doc.name}: ${m}.`); }}>{on.length ? `${on.length} işlemi kaydet` : patches ? `${patches} kaydı güncelle` : 'Kaydedilecek satır yok'}</button></div>
+  </div></Modal>;
+}
+
+async function readImages(pics: PdfDoc['pictures'], say: (t: string) => void): Promise<string[]> {
+  if (!document.querySelector('link[rel=manifest]')) throw new Error('yazı tanıma yalnızca Vade sitesinde çalışır');
+  const { openReader, readPictures } = await import('../parsers/ocr.ts'), base = new URL('./ocr/', document.baseURI).href;
+  say('yazı tanıma hazırlanıyor, ilk seferde biraz sürebilir');
+  const reader = await openReader({ workerPath: `${base}worker.min.js`, corePath: base, langPath: base, workerBlobURL: false, cacheMethod: 'none' }, (b) => new Blob([b as BlobPart]));
+  try { return await readPictures(pics, reader, say); } finally { await reader.close(); }
+}
+/** Toplamı tutan belgelerin özeti: ne eklenecek, ne zaten var. Kaydet denene kadar hiçbir şey değişmez. */
+function Batch({ s, docs, onDone, onClose }: { s: State; docs: BatchDoc[]; onDone: (m: string) => void; onClose: () => void }) {
+  const [res] = useState(() => importAll(s, docs)), { results } = res, sum = (k: 'added' | 'matched' | 'known') => results.reduce((n, r) => n + r[k], 0), fresh = results.filter((r) => r.created), repeat = results.filter((r) => r.repeat).length, ask = results.flatMap((r) => r.ask);
+  const groups = [...new Set(results.map((r) => r.accountId))].map((id) => results.filter((r) => r.accountId === id));
+  return <Modal title="Belgelerini okudum" wide ask={repeat < results.length} askText="Belgeler kaydedilmedi." onClose={onClose}><div className="form">
+    <div className="note"><span><b>{results.length} belgenin toplamı kuruşu kuruşuna tutuyor.</b> {sum('added')} yeni işlem{sum('matched') ? `, var olan kayıtla birleşen ${sum('matched')} satır` : ''}{sum('known') ? `, zaten kayıtlı ${sum('known')} satır` : ''}{repeat ? `. ${repeat} belge daha önce yüklenmiş ya da iki kez seçilmiş` : ''}.</span></div>
+    {fresh.length > 0 && <p>Yeni açılacak: {fresh.map((r) => r.account).join(', ')}.</p>}
+    {groups.map((g) => <section key={g[0].accountId}><h3>{g[0].account}{g[0].doc.parsed.cards?.length ? <small className="muted"> ··{[...new Set(g.flatMap((r) => r.doc.parsed.cards ?? []))].join(', ··')}</small> : null}</h3>
+      {g.map((r, i) => <div className="row" key={i}><span className="row-t">{r.doc.type === 'credit' ? `${dateLabel(r.doc.parsed.cutDate!)} ${r.doc.parsed.cutDate!.slice(0, 4)} ekstresi` : `${dateLabel(r.doc.parsed.from!)} – ${dateLabel(r.doc.parsed.to!)} hareketleri`}<small>{r.repeat ? 'Zaten yüklü, bir şey eklenmeyecek' : [`${r.added} yeni`, r.matched && `${r.matched} birleşen`, r.known && `${r.known} kayıtlı`].filter(Boolean).join(', ')}</small></span><span className="row-v">{tl(r.doc.type === 'credit' ? r.doc.parsed.total! : r.doc.parsed.closing!)}<small>{r.doc.type === 'credit' ? 'dönem borcu' : 'son bakiye'}</small></span></div>)}</section>)}
+    {ask.length > 0 && <section><h3>Bilmen gerekenler</h3>{ask.map((a, i) => <div className="row" key={i}><span className="row-t">{a.tx.title}<small>{dateLabel(a.row.date)}. {a.note ?? ''}{a.include ? '' : ' Bu satır kaydedilmeyecek.'}</small></span><span className="row-v">{tl(a.row.amount)}</span></div>)}</section>}
+    <div className="foot"><button className="btn pri" disabled={repeat === results.length} onClick={() => { update((x) => importAll(x, docs).state, `${sum('added')} işlem eklendi`); onDone(`${results.length} belge işlendi: ${sum('added')} yeni işlem${sum('matched') ? `, ${sum('matched')} birleşen satır` : ''}.`); }}>{repeat === results.length ? 'Hepsi zaten yüklü' : 'Hepsini kaydet'}</button></div>
   </div></Modal>;
 }
