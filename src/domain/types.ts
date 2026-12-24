@@ -1,0 +1,45 @@
+/** Bütün tutarlar kuruş cinsinden tam sayıdır. Bütün tarihler YYYY-MM-DD metnidir. */
+export type AccountType = 'bank' | 'credit' | 'prepaid';
+export interface Account {
+  id: string; name: string; type: AccountType;
+  /** Açılış tutarlarının geçerli olduğu gün. Bundan önceki işlemler bakiyeyi ve borcu etkilemez. */
+  startDate: string;
+  opening: number;
+  /** Yalnızca kredi kartı */
+  cutDay?: number; dueDay?: number; openingStatement?: number; openingPeriod?: number;
+}
+export type Unit = 'adet' | 'kg' | 'lt';
+export interface Item { name: string; qty: number; unit: Unit; total: number }
+export type Context = 'Kişisel' | 'Ev' | 'Aile' | 'İş';
+export type TxKind = 'expense' | 'refund' | 'income' | 'transfer';
+export interface Tx {
+  id: string; date: string; kind: TxKind; accountId: string; toAccountId?: string;
+  amount: number; title: string; category?: string; context?: Context;
+  installments?: number;
+  /** Ekstreden gelen taksitlerde ilk taksitin girdiği hesap kesim tarihi */
+  firstCut?: string;
+  items?: Item[]; discount?: number;
+  fixed?: { id: string; month: string };
+  statement?: string; // "kartId|kesim": Ödedim düğmesiyle yapılan kart ödemesi
+  payslip?: string; // dönem
+  reimbursed?: boolean; // iş harcaması geri alındı
+  source: 'manual' | 'statement' | 'payslip' | 'fixed';
+}
+export interface Fixed { id: string; name: string; amount: number; day: number; accountId: string; category: string; context: Context; startDate: string; endMonth?: string }
+export interface PayslipRecord {
+  period: string; calcDate: string; baseNet: number; overtimeHours: number; overtimeNet: number;
+  extras: { name: string; net: number }[]; deductions: { name: string; net: number }[];
+  legalDeductions: number; netPaid: number; verified: boolean;
+}
+export interface State {
+  v: 1; accounts: Account[]; txs: Tx[]; fixed: Fixed[]; payslips: PayslipRecord[];
+  rules: Record<string, string>; // satıcı → kategori
+  settings: { mainAccountId?: string; mealAccountId?: string; theme?: 'light' | 'dark'; lastBackup?: string; dismissed?: string[] };
+  budgets?: Record<string, number>; // kategori → aylık sınır
+  shopping?: string[]; // alışveriş listesindeki ürün anahtarları
+  aliases?: Record<string, string>; // birleştirilen ürün → asıl ürün
+  demo?: boolean;
+}
+export const emptyState = (): State => ({ v: 1, accounts: [], txs: [], fixed: [], payslips: [], rules: {}, settings: {} });
+export const CATEGORIES = ['Market', 'Yeme içme', 'Faturalar', 'Kira ve aidat', 'Ulaşım', 'Sağlık', 'Giyim', 'Ev ve eşya', 'Eğitim', 'Abonelik', 'Eğlence', 'Bağış', 'Vergi ve ücret', 'Diğer'];
+export const CONTEXTS: Context[] = ['Kişisel', 'Ev', 'Aile', 'İş'];

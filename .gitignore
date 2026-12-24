@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-tek
+# Kişisel dosyalar depoya girmesin
+*.pdf
+*.csv
+*.xls
+*.xlsx
+!tests/ornek/*.xlsx
+vade-yedek*.json
