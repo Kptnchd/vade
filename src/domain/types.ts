@@ -34,7 +34,16 @@ export interface Tx {
   /** Karşı hesap henüz eklenmemişse kartın son dört hanesi ya da banka adı */
   toward?: string;
   reimbursed?: boolean; // iş harcaması geri alındı
+  /** Araç masrafı: tutar bu işlemin kendisidir, ayrıca sayılmaz */
+  car?: { id: string; kind: CarKind; km?: number; litres?: number; /** Depo tam doldu */ full?: boolean };
   source: 'manual' | 'statement' | 'payslip' | 'fixed';
+}
+export type CarKind = 'Yakıt' | 'Bakım' | 'Onarım' | 'Lastik' | 'Sigorta' | 'Muayene' | 'Vergi' | 'Otopark ve geçiş' | 'Yıkama' | 'Ceza' | 'Diğer';
+export const CAR_KINDS: CarKind[] = ['Yakıt', 'Bakım', 'Onarım', 'Lastik', 'Sigorta', 'Muayene', 'Vergi', 'Otopark ve geçiş', 'Yıkama', 'Ceza', 'Diğer'];
+export interface Car {
+  id: string; name: string; readings?: { date: string; km: number }[];
+  service?: { km?: number; months?: number; lastDate?: string; lastKm?: number };
+  dates?: { inspection?: string; traffic?: string; casco?: string }; mtv?: boolean;
 }
 export interface Fixed { id: string; name: string; amount: number; day: number; accountId: string; category: string; context: Context; startDate: string; endMonth?: string }
 export interface PayslipRecord {
@@ -49,6 +58,7 @@ export interface State {
   budgets?: Record<string, number>; // kategori → aylık sınır
   shopping?: string[]; // alışveriş listesindeki ürün anahtarları
   aliases?: Record<string, string>; // birleştirilen ürün → asıl ürün
+  cars?: Car[]; carSkip?: string[]; // carSkip: araca ait olmadığı söylenen işlemler
   demo?: boolean;
 }
 export const emptyState = (): State => ({ v: 1, accounts: [], txs: [], fixed: [], payslips: [], rules: {}, settings: {} });

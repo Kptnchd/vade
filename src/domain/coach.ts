@@ -1,3 +1,4 @@
+import { carTips } from './car.ts';
 import type { Account, State, Tx } from './types.ts';
 import { addMonths, dateIn, dateLabel, dayOf, daysIn, diffDays, monthName, monthOf } from './dates.ts';
 import { balance, cutFor, dues, dueFor, forecast, gaps, lastFact, norm, projection, schedule, shiftCut, sortedPayslips, splitAmount, statements, type MonthLoad } from './ledger.ts';
@@ -87,6 +88,7 @@ export interface Tip { id: string; tone: 'warn' | 'info' | 'good'; text: string;
 export function tips(s: State, today: string, tl: (k: number) => string): Tip[] {
   const out: Tip[] = [], month = monthOf(today), f = forecast(s, today), off = s.settings.dismissed ?? [];
   const add = (id: string, tone: Tip['tone'], text: string, go?: string) => { if (!off.includes(id)) out.push({ id, tone, text, go }); };
+  for (const t of carTips(s, today)) add(t.id, t.tone, t.text, 'arac');
   const neg = f.days.find((d) => d.balance < 0);
   if (neg && s.accounts.some((a) => a.type === 'bank')) add(`eksi:${neg.date}`, 'warn', `${dateLabel(neg.date)} günü banka hesabın ${tl(Math.abs(neg.balance))} eksiye düşüyor.`);
   for (const a of s.accounts.filter((x) => x.type === 'credit' && lastFact(x)?.rate)) {
