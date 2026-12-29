@@ -39,6 +39,10 @@ export interface Tx {
   source: 'manual' | 'statement' | 'payslip' | 'fixed';
 }
 export type CarKind = 'Yakıt' | 'Bakım' | 'Onarım' | 'Lastik' | 'Sigorta' | 'Muayene' | 'Vergi' | 'Otopark ve geçiş' | 'Yıkama' | 'Ceza' | 'Diğer';
+export type HoldingKind = 'gram' | 'ceyrek' | 'usd' | 'eur' | 'tl' | 'diger';
+/** Birikim kalemi. Kurla çevrilenlerde miktar adet ya da gramdır; TL türlerinde miktar TL tutarıdır. */
+export interface Holding { id: string; name: string; kind: HoldingKind; qty: number }
+export interface Rate { price: number; date: string }
 export const CAR_KINDS: CarKind[] = ['Yakıt', 'Bakım', 'Onarım', 'Lastik', 'Sigorta', 'Muayene', 'Vergi', 'Otopark ve geçiş', 'Yıkama', 'Ceza', 'Diğer'];
 export interface Car {
   id: string; name: string; readings?: { date: string; km: number }[];
@@ -58,6 +62,7 @@ export interface State {
   budgets?: Record<string, number>; // kategori → aylık sınır
   shopping?: string[]; // alışveriş listesindeki ürün anahtarları
   aliases?: Record<string, string>; // birleştirilen ürün → asıl ürün
+  holdings?: Holding[]; rates?: Partial<Record<HoldingKind, Rate>>;
   cars?: Car[]; carSkip?: string[]; // carSkip: araca ait olmadığı söylenen işlemler
   demo?: boolean;
 }
